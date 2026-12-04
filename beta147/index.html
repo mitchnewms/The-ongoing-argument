@@ -9002,7 +9002,8 @@ function pbShort(t) {
 var pnMode = 'typed';
 function pnNeeded() { return pbPlaceholderName(user && user.partner); }
 
-function startStory() { startStoryAfterIntro('typed'); }
+// "Try to do this in one sitting" belongs at the start, before the first question, not after the draft.
+function startStory() { openCommitmentPrompt(function() { startStoryAfterIntro('typed'); }); }
 
 function startStoryAfterIntro(mode) {
   if (pnNeeded()) {
@@ -10100,7 +10101,7 @@ function pbBuildPrompt() {
     'Format the script exactly as follows. Start with:\nSCENE: [brief location from the setting described above]\n\n' +
     'For each line of dialogue:\n[CHARACTER NAME IN CAPS]\n([emotional beat or tone in parentheses])\n[What they say]\n\n' +
     'For stage directions:\nDIRECTION: [brief description]\n\n' +
-    'Include every exchange the person described and no others. Let the script rise as far as the person\'s own account and answers show, and no further. A DIRECTION is only for a physical action, a change of setting, or the overdrive moment described in THE RISE. Place each repeated line where the account shows it. Do not take turns between the two people\'s lists. If a repeated line has no place in the account, you may use it at the moment the person says it speeds up, or leave it out. A line that appears in their account is the same line: never put the same line in the script twice. ' +
+    'Include every exchange the person described and no others. Let the script rise as far as the person\'s own account and answers show, and no further. A DIRECTION is only for a physical action, a change of setting, or the overdrive moment described in THE RISE. Every repeated line must appear in the script at least once, in the person\'s own words and said by the right person. Place each one where the account shows it. If a repeated line has no place in the account, place it where the argument is rising, right after a line from the other person. Do not take turns between the two people\'s lists. A line that appears in their account is the same line: never put the same line in the script twice. ' +
     'TONE NOTES. Give every line a short tone note in parentheses, one to three words, chosen from that specific line and from the energy arc the person gave for each of them. Use the real range of an argument, for example casual, calm, measured, guarded, defensive, sarcastic, dismissive, hurt, pleading, frustrated, flat, worn out, going quiet. Follow the shape of a real fight: the first line is usually measured, the feeling rises, then it falls or goes quiet. Never give one character the same tone note on more than two lines in a row. Do not invent a feeling the person did not signal; when you are unsure, use a neutral note such as (evenly) or (plainly). ' +
     'THE RISE. Shape the rise from the person\'s own answers. They told you each person\'s energy at the start and at the end, the word or moment that sends the argument into overdrive (in their own words), the line after which it usually happens, and the look or silence that gets to them. Make each person\'s tone notes move from their start energy to their end energy across the script. Put a short stage direction at the overdrive moment, using the person\'s own words. Place the cue where they said it happens. Do not add any line or event they did not describe. ' +
     'THE ENDING. These fights do not end, they get interrupted. If the script needs a closing DIRECTION, make it an interruption, for example someone leaves the room, someone goes quiet, a phone rings. Never end on peace, agreement, resolution or a settled moment such as silence settling over the day. If the person described how it ends, use that, in their words. ' +
@@ -10234,10 +10235,52 @@ function pbEnsureSpokenLines(parsed) {
   return inserted.sort(function(x, y) { return x - y; });
 }
 
+// The lines each person says (and hears) every time, as they typed them on the lines screens. They are the ongoing argument itself,
+// so every one of them must be in the script. A line the draft left out is placed where the argument is rising, right after a
+// line from the other person, in the person's own words. Returns the words it placed.
+function pbRepeatedLines() {
+  var out = [];
+  [['me', pbAnswers.sayMe], ['partner', pbAnswers.sayThem]].forEach(function(pair) {
+    String(pair[1] || '').split('\n').map(function(x) { return x.trim(); }).filter(Boolean).forEach(function(t) {
+      if (IV_NONE.indexOf(t.toLowerCase()) === -1 && !out.some(function(o) { return o.who === pair[0] && pbNorm(o.text) === pbNorm(t); })) out.push({ who: pair[0], text: t });
+    });
+  });
+  return out;
+}
+function pbEnsureRepeatedLines(parsed) {
+  var placed = [], lines = parsed.lines, j;
+  var missing = pbRepeatedLines().filter(function(r) { return pbInDraft({ text: r.text, raw: r.text }, lines) === -1; });
+  if (!missing.length) return placed;
+  // Start at the overdrive moment if the draft shows one, otherwise about three fifths of the way through.
+  var od = pbMeaning(pbAnswers.q7 || ''), base = -1;
+  if (od.length) lines.forEach(function(l, i) { if (base !== -1 || l.type !== 'direction') return; var m = pbMeaning(l.text || ''); if (od.filter(function(w) { return m.indexOf(w) !== -1; }).length / od.length >= 0.5) base = i; });
+  var pos = base !== -1 ? base : Math.ceil(lines.length * 0.6);
+  var mine = missing.filter(function(r) { return r.who === 'me'; }), theirs = missing.filter(function(r) { return r.who !== 'me'; });
+  var energy = (typeof iv === 'object' && iv && iv.energy) || {};
+  function prevSpeaker(at) { for (var k = at - 1; k >= 0; k--) { if (lines[k].type === 'line') return lines[k].char; } return ''; }
+  while (mine.length || theirs.length) {
+    var cap = (lines.length && lines[lines.length - 1].type === 'direction') ? lines.length - 1 : lines.length;   // an ending that is a direction stays last
+    pos = Math.min(pos, cap);
+    // Take turns only in WHO is placed, never in what they say: the next one is from the person who did not just speak.
+    var want = prevSpeaker(pos) === 'A' ? 'B' : 'A';
+    var r = (want === 'A' ? (mine.length ? mine : theirs) : (theirs.length ? theirs : mine)).shift();
+    var ch = r.who === 'me' ? 'A' : 'B';
+    var tone = '', en = energy[r.who === 'me' ? 'me' : 'partner'] || {};
+    for (j = pos - 1; j >= 0; j--) { if (lines[j].type === 'line' && lines[j].char === ch && cueClean(lines[j].beat)) { tone = cueClean(lines[j].beat).split(',')[0]; break; } }
+    if (en.end && !en.same) tone = String(en.end).toLowerCase();   // the rising part sounds like the end energy they gave
+    lines.splice(pos, 0, { type: 'line', char: ch, beat: tone || 'evenly', dialogue: pbTidy(r.text) });
+    placed.push(pbTidy(r.text));
+    pos += 1;
+  }
+  return placed;
+}
+
 // Cues for both people, in their own words, from the tone buttons and how it starts.
 function pbPostProcessDraft(parsed) {
   pbDedupeLines(parsed);   // first, so the line numbers of anything added below stay right
   var inserted = pbEnsureSpokenLines(parsed);
+  var insertedText = inserted.map(function(ix) { return String((parsed.lines[ix] && parsed.lines[ix].dialogue) || '').trim(); });
+  var repeatText = pbEnsureRepeatedLines(parsed);
   // The AI writes a tone note for each line from that line. Keep them as written (no one label stamped on
   // every line), tidy them, and never let one character repeat the same note more than twice in a row.
   var run = { A: { note: '', n: 0 }, B: { note: '', n: 0 } };
@@ -10248,7 +10291,7 @@ function pbPostProcessDraft(parsed) {
     if (key && key === r.note) { r.n++; } else { r.note = key; r.n = key ? 1 : 0; }
     if (key && r.n > 2) { l.beat = ''; }
   });
-  return { parsed: parsed, inserted: inserted };
+  return { parsed: parsed, inserted: inserted, insertedText: insertedText, repeatText: repeatText };
 }
 
 function pbGenerateDraft(isRetry) {
@@ -10270,7 +10313,7 @@ function pbGenerateDraft(isRetry) {
       return;
     }
     var post = pbPostProcessDraft(parsed);
-    pbLoadDraftIntoTool(post.parsed, post.inserted);
+    pbLoadDraftIntoTool(post.parsed, post.insertedText, post.repeatText);
   }).catch(function(err) {
     ivShowRetry('There was an error reaching the AI. ' + pbReason(err) + ' Your answers are saved.', retry, null, null,
       'status: ' + (err && err.status) + '\ncode: ' + (err && err.code) + '\n' + ((err && (err.detail || err.message)) || ''));
@@ -10515,7 +10558,7 @@ function pbIsCharName(line, nameAU, nameBU) {
   return u === nameAU || u === nameBU;
 }
 
-function pbLoadDraftIntoTool(parsed, inserted) {
+function pbLoadDraftIntoTool(parsed, inserted, repeated) {
   el('lines-container').innerHTML = '';
   el('scene-input').value = parsed.scene || '';
 
@@ -10526,13 +10569,15 @@ function pbLoadDraftIntoTool(parsed, inserted) {
 
   var nbField = el('input-name-b');
   if (nbField && !pbPlaceholderName(user && user.partner)) nbField.value = user.partner;
-  inserted = inserted || [];
+  inserted = inserted || []; repeated = repeated || [];
   var note = el('pb-handoff-note');
   if (note) {
-    note.textContent = inserted.length
-      ? 'I added ' + (inserted.length === 1 ? 'one line' : inserted.length + ' lines') + ' you told me about that the draft had left out: ' + inserted.map(function(ix) { var l = parsed.lines[ix]; return '"' + String((l && l.dialogue) || '').trim() + '"'; }).join(' ')
-      : '';
-    note.style.display = inserted.length ? 'block' : 'none';
+    function quoted(a) { return a.map(function(t) { return '"' + t + '"'; }).join(' '); }
+    var msg = [];
+    if (inserted.length) msg.push('I added ' + (inserted.length === 1 ? 'one line' : inserted.length + ' lines') + ' you told me about that the draft had left out: ' + quoted(inserted));
+    if (repeated.length) msg.push('I also placed ' + (repeated.length === 1 ? 'one of the lines' : repeated.length + ' of the lines') + ' you say or hear every time, so none are left out: ' + quoted(repeated));   // PROPOSED wording
+    note.textContent = msg.join('. ');
+    note.style.display = msg.length ? 'block' : 'none';
   }
 
   sceneLengthOverWarningShown = false;
@@ -11009,10 +11054,6 @@ var pbCommitmentShown = false;
 function pbDismissHandoff() {
   el('pb-handoff-banner').style.display = 'none';
   fsSet('scripts/' + fdoc(), { handoffSeen: true }).catch(function(){});
-  if (!pbCommitmentShown) {
-    pbCommitmentShown = true;
-    openCommitmentPrompt(null);
-  }
 }
 
 window.addEventListener('popstate', function(e) {
